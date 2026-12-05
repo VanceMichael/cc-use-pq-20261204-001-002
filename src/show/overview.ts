@@ -66,7 +66,7 @@ export function releaseForecast(state:State,slotId:string) {
     const fault=deviceIssue(state,v.id);
     return fault?[{device:v.id,id:fault.id,observedAt:fault.observedAt}]:[];
   });
-  const prior=state.turns.find(t=>t.id===slotId);
+  const prior=state.turns.find(t=>t.id===slotId)??state.releases.find(r=>r.slot===slotId);
   check(!prior||prior.programme<=current.revision,'run-version','场次版本大于当前排程',500);
   return {
     slot:slotId,programme:current.revision,alreadyOpened:Boolean(prior),canOccupy:!prior&&!blockers.length,
@@ -77,11 +77,12 @@ export function releaseForecast(state:State,slotId:string) {
 export function operationsBrief(state:State,at:number) {
   const current=recent(state);
   const open=openTurns(state).map(t=>turnOverview(state,t.id,at));
+  const archived=new Set(state.releases.map(r=>r.slot));
   return {
     revision:state.revision,programme:current.revision,
     active:open,
     faults:state.troubles.filter(item=>item.resolvedAt===null),
-    next:current.slots.filter(v=>!state.turns.some(t=>t.id===v.id)).sort((a,b)=>a.starts-b.starts)
+    next:current.slots.filter(v=>!state.turns.some(t=>t.id===v.id)&&!archived.has(v.id)).sort((a,b)=>a.starts-b.starts)
       .slice(0,12).map(v=>releaseForecast(state,v.id)),
   };
 }

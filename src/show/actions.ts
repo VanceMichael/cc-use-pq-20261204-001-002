@@ -37,6 +37,15 @@ export function openAdmission(s:State,ctx:Context,raw:unknown) {
         'device-reset','上场实际释放后仍需设备撤换与布置：'+device.id);
     }
   }
+  // 已归档场次的细账在归档库，但释放时刻台账必须在线参与安全校验；
+  // 绝不使用归档交接快照里的计划释放时间替现场放行。
+  for (const release of s.releases) {
+    for (const device of setup.devices) {
+      if (!release.equipment.some(x=>x.device===device.id)) continue;
+      check(ctx.at>=release.clearedAt+device.removeSeconds+device.setupSeconds,
+        'device-reset','归档场次实际释放后仍需设备撤换与布置：'+device.id);
+    }
+  }
   const v:Turn={
     id:slot.id,programme:current.revision,slot,
     edition:programmeEdition(s,slot.production,slot.version),

@@ -2,6 +2,7 @@
 import {check,find,sorted} from '../domain/input.js';
 import type {State,Turn,Trouble} from '../domain/model.js';
 import {inside,pendingCues} from './readiness.js';
+import type {ArchiveDb} from '../archive/store.js';
 
 const inWindow=(a:number,b:number,low:number,high:number)=>Math.max(0,Math.min(b,high)-Math.max(a,low));
 
@@ -32,13 +33,14 @@ function link(t:Turn,event:Trouble,now:number) {
   }];
 }
 
-export function incidentReport(s:State,id:string,at:number) {
+export function incidentReport(s:State,id:string,at:number,archive?:ArchiveDb|null) {
   const item=find(s.troubles,id,'设备故障');
   const device=find(s.devices,item.device,'设备');
-  const turns=s.turns.flatMap(t=>link(t,item,at));
+  const allTurns=[...s.turns,...(archive?.allShows()??[])];
+  const turns=allTurns.flatMap(t=>link(t,item,at));
   const programme=s.programmes.at(-1)!;
   const future=programme.slots.filter(v=>v.starts>=at&&v.equipment.some(e=>e.device===item.device)&&
-    !s.turns.some(t=>t.id===v.id));
+    !s.turns.some(t=>t.id===v.id)&&!s.releases.some(r=>r.slot===v.id));
   return {
     incident:item,
     device:{id:device.id,name:device.name,stages:device.stages},
@@ -49,7 +51,7 @@ export function incidentReport(s:State,id:string,at:number) {
   };
 }
 
-export function compareIncidents(s:State,device:string,start:number,end:number,now:number) {
+export function compareIncidents(s:State,device:string,start:number,end:number,now:number,archive?:ArchiveDb|null) {
   check(end>start&&end-start<=86400*31,'period','故障观测区间应大于零且不超过一月',400);
   const source=find(s.devices,device,'设备');
   const items=s.troubles.filter(t=>t.device===device).map(t=>{
@@ -60,6 +62,6 @@ export function compareIncidents(s:State,device:string,start:number,end:number,n
     device:source.id,period:{start,end},type:source.kind,
     unavailableSeconds:items.reduce((sum,v)=>sum+v.period,0),
     caseCount:items.length,incidents:items,
-    affectedTurns:sorted(items.flatMap(t=>incidentReport(s,t.id,now).affected.map(v=>v.slot))),
+    affectedTurns:sorted(items.flatMap(t=>incidentReport(s,t.id,now,archive).affected.map(v=>v.slot))),
   };
 }

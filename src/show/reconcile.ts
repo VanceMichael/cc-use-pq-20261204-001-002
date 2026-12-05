@@ -2,6 +2,7 @@
 import {check,find} from '../domain/input.js';
 import type {State,Turn} from '../domain/model.js';
 import {inside} from './readiness.js';
+import type {ArchiveDb} from '../archive/store.js';
 
 interface StageInterval {
   start:number;
@@ -38,8 +39,10 @@ function phaseIntervals(turn:Turn,stop:number) {
   return parts;
 }
 
-export function reconcile(state:State,slot:string,through:number) {
-  const turn=find(state.turns,slot,'场次');
+export function reconcile(state:State,slot:string,through:number,archive?:ArchiveDb|null) {
+  let turn=state.turns.find(t=>t.id===slot);
+  if (!turn) turn=archive?.getShow(slot);
+  check(turn,'slot','场次不存在：'+slot,404);
   check(through>=turn.createdAt,'range','截止时刻早于场次登记',400);
   const slices=phaseIntervals(turn,through);
   const limited=turn.execution.filter(e=>e.at<=through);
@@ -80,11 +83,16 @@ export function reconcile(state:State,slot:string,through:number) {
   };
 }
 
-export function reconcileStage(state:State,id:string,start:number,end:number,through:number) {
+export function reconcileStage(state:State,id:string,start:number,end:number,through:number,archive?:ArchiveDb|null) {
   check(start<end&&end-start<=86400*31&&end<=through,'range','统计区间不合法',400);
   const stage=find(state.stages,id,'舞台');
-  const turns=state.turns.filter(t=>t.slot.stage===id&&t.createdAt<end);
-  const active=turns.map(t=>reconcile(state,t.id,end)).map(brief=>({
+  const turns=[
+    ...state.turns.filter(t=>t.slot.stage===id&&t.createdAt<end),
+    ...(archive?.allShows().filter(t=>t.slot.stage===id&&t.createdAt<end)??[]),
+  ];
+  const seen=new Set<string>();
+  const active=turns.filter(t=>!seen.has(t.id)&&seen.add(t.id))
+    .map(t=>reconcile(state,t.id,end,archive)).map(brief=>({
     slot:brief.slot,programme:brief.programme,
     seconds:brief.segments.reduce((n,v)=>n+Math.max(0,v.end-Math.max(v.start,start)),0),
     held:brief.segments.filter(s=>s.phase==='held').reduce((n,v)=>n+Math.max(0,v.end-Math.max(v.start,start)),0),

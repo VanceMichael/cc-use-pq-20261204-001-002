@@ -1,21 +1,25 @@
 
 import {check,keys,shape} from '../domain/input.js';
 import type {State,Notice} from '../domain/model.js';
+import type {ArchiveDb} from '../archive/store.js';
 
-export function outstanding(state:State,raw:unknown) {
+export function outstanding(state:State,raw:unknown,archive?:ArchiveDb|null) {
   const d=shape(raw,['consumers'],['slots']);
   const labels=keys(d.consumers,'接收方',1,50);
   const slots=keys(d.slots??[],'场次',0,50);
   if (slots.length) {
-    check(slots.every(id=>state.programmes.some(p=>p.slots.some(s=>s.id===id))),'slot','查找包含未知场次',404);
+    check(slots.every(id=>state.programmes.some(p=>p.slots.some(s=>s.id===id))),
+      'slot','查找包含未知场次',404);
   }
-  const messages=state.notices.filter(n=>!slots.length||slots.includes(n.slot));
+  const archived:Notice[]=archive?archive.allNotices():[];
+  const all=[...state.notices,...archived];
+  const messages=all.filter(n=>!slots.length||slots.includes(n.slot));
   const confirmations=new Map(state.receipts.map(r=>[r.consumer,r.sequence]));
   const empty=():Record<Notice['kind'],number>=>({
     programme:0,admission:0,live:0,held:0,resumed:0,completed:0,cancelled:0,'schedule-change':0,
   });
   return {
-    current:state.notices.at(-1)?.sequence??0,
+    current:Math.max(state.noticeSeq??0,state.notices.at(-1)?.sequence??0,archive?.maxNoticeSequence()??0),
     scope:slots,
     consumers:labels.map(name=>{
       const last=confirmations.get(name)??0;

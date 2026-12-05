@@ -9,7 +9,7 @@ npm test
 npm run acceptance
 ```
 
-默认监听 `127.0.0.1:4000`，可用 `HOST` 和 `PORT` 修改。正式数据库由 `STAGE_DB` 指定，默认 `var/stage.sqlite3`。初次读取 `STAGE_REGISTRY` 所指的 JSON 名录，未设时使用 `examples/registry.json`。已有数据库要求启动名录相同。通过 `STAGE_KEYS_JSON` 配置值守编号及各自至少 24 字符的独立随机密钥，不设时只有公开接口可用。部署在公网入口时由运行方提供 TLS。密钥只在请求头中传递，服务不需要第三方接口。
+默认监听 `127.0.0.1:4000`，可用 `HOST` 和 `PORT` 修改。正式数据库由 `STAGE_DB` 指定，默认 `var/stage.sqlite3`；归档库由 `STAGE_ARCHIVE_DB` 指定，未设时取主库同名的 `.archive.sqlite3`（即默认 `var/stage.archive.sqlite3`）。初次读取 `STAGE_REGISTRY` 所指的 JSON 名录，未设时使用 `examples/registry.json`。已有数据库要求启动名录相同。通过 `STAGE_KEYS_JSON` 配置值守编号及各自至少 24 字符的独立随机密钥，不设时只有公开接口可用。部署在公网入口时由运行方提供 TLS。密钥只在请求头中传递，服务不需要第三方接口。
 
 ## 公开查询
 
@@ -29,4 +29,20 @@ npm run acceptance
 - `end` 区分正常办结和提前终止，进入清场。实际退场全部登记且达到清场最短时长后，可 `clear`。后续设备仍有实际拆装缓冲。场次交接通过 `handoff` 及另一班组的 `receive` 决定接收凭据。
 - 观察员可用 `ack` 确认自己的公告游标。值守界面可通过 `/ops/overview`、`/ops/forecast`、`/ops/turn`、`/ops/candidate`、`/ops/events` 及 `/ops/receipts` 查询现场和对外进展。
 
-`npm run acceptance` 使用真实 HTTP 和独立临时 SQLite，执行一份含两场的合成日程，沿开场、故障、暂停、修复、清场及服务重开复查记录。相关输入结构可参见 `examples/registry.json` 与 `tests/acceptance.ts`。
+## 归档
+
+值班结束后，只有已经 `clear` 正式清场（`closed`）的场次可以归档；进场、演出、暂停、清场中的场次一律留在主库。归档把该场的完整 `Turn` 细账、所属公告原文和以该场为交出侧的交接凭单（含发出时两边状态快照）移入独立归档库，主库状态只保留紧凑的舞台释放台账 `releases`、公告序号高水位 `noticeSeq`、接收方游标、日程版本与事件流水。
+
+办理分两步，且都由值班负责人（manager）操作：
+
+1. `GET /ops/archive/plan?slots=first,second`（别名 `/ops/archive/preview`）返回预计转走的场次、公告与交接计数、必须在线保留的内容、欠收公告与未确认交接提醒，以及绑定当前修订的 `token`。预览不落库；另有 `POST /ops/archive/plan` 接受 `{slots}`。
+2. 通过标准命令写入 `POST /ops/commands`，类型 `archive`，参数 `{token,slots?,job?}`（也可直接 `POST /ops/archive` 快捷确认）。`token` 与预览不一致或命令期望修订过期都会被拒绝，需重新预览；归档作业按场次逐条幂等写入并记录 `archive_jobs/archive_items` 进度，写到一半停止后用同一范围重试会续跑/覆盖，不会重复或产生半条记录。
+
+归档后的不变量：
+
+- 公告全局序号永不重新编号。`GET /notices` 合并主库与归档库按原序号分页，游标语义不变；`ack` 仍可确认归档中的旧序号，`/ops/outstanding`、`/ops/receipts` 同样计入归档欠收。一条未取完的通知不会阻止整场归档。
+- 旧未确认交接可经 `GET /ops/archive/handover?id=` 查看当时两边快照与按当前日程的复核结果；条件未变时原 `receive` 命令仍会成功（自动走归档复核通道）。改期、人员/资源/故障/人数变化使哈希失配时返回 `handover-stale`；原接班安排消失同样失效。
+- 下一场的开门安全校验只使用在线释放台账中的真实 `clearedAt` 与设备撤换/布置时长，归档快照里的计划释放时间不得用于放行；候选排程的资源冲突校验也以台账真实释放区间为准。已归档场次不会在 `/now` 中复活为待演。
+- 查询按类别区分：`GET /ops/archive/records?kind=closure|handover|record&slot=` 分别给出实际结案凭据（含释放时刻与各批值守确认）、由接班确认取走的交接摘要、归档历史记录索引；`GET /ops/archive/show?id=` 返回单场完整归档 bundle，`GET /ops/archive/jobs` 与 `/ops/archive/job?id=` 查看作业进度。`/ops/audience`、`/ops/bulletin-audit`、`/ops/handover`、`/ops/reconcile`、`/ops/workload`、`/ops/incident` 等查询会自动回读归档。
+
+`npm run acceptance` 使用真实 HTTP 和独立临时 SQLite，执行一份含两场的合成日程，沿开场、故障、暂停、修复、清场及服务重开复查记录。相关输入结构可参见 `examples/registry.json` 与 `tests/acceptance.ts`。归档场景（预览确认、办理中确认旧公告、旧交接改期失效、中途停止重试、序号回读与安全校验）见 `tests/archive.test.ts` 与 `tests/archive-http.test.ts`。

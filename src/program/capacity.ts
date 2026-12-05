@@ -1,6 +1,6 @@
 
 import {check,count,distinct,find,key,keys,list,shape,time} from '../domain/input.js';
-import type {Device,Slot,Stage,State,Turn} from '../domain/model.js';
+import type {Device,ReleaseFact,Slot,Stage,State,Turn} from '../domain/model.js';
 import {programmeEdition} from '../domain/registry.js';
 
 export interface Reservation {
@@ -68,22 +68,31 @@ export function verifySlot(s:State,slot:Slot) {
   return {stage,programme,devices};
 }
 
-function intervalEnd(turn:Turn|null,planned:number,stage:Stage) {
-  if (!turn) return planned;
-  if (turn.status==='cancelled' && turn.actualEnd===null) return turn.changedAt;
-  if (turn.status==='closed') return turn.changedAt;
-  if (turn.status==='clearance') return Math.max(planned,turn.changedAt+stage.turnSeconds);
-  if (turn.status==='live'||turn.status==='held') {
-    const duration=turn.edition.duration;
-    return Math.max(planned,(turn.actualStart??turn.changedAt)+duration+stage.turnSeconds,
-      turn.changedAt+stage.turnSeconds);
+function intervalEnd(turn:Turn|null,planned:number,stage:Stage,release?:ReleaseFact|null) {
+  if (turn) {
+    if (turn.status==='cancelled' && turn.actualEnd===null) return turn.changedAt;
+    if (turn.status==='closed') return turn.changedAt;
+    if (turn.status==='clearance') return Math.max(planned,turn.changedAt+stage.turnSeconds);
+    if (turn.status==='live'||turn.status==='held') {
+      const duration=turn.edition.duration;
+      return Math.max(planned,(turn.actualStart??turn.changedAt)+duration+stage.turnSeconds,
+        turn.changedAt+stage.turnSeconds);
+    }
+    return Math.max(planned,turn.changedAt+stage.turnSeconds);
   }
-  return Math.max(planned,turn.changedAt+stage.turnSeconds);
+  // 场次已归档：用在线释放台账的真实清场时刻，而不是计划区间或归档快照。
+  if (release) return release.clearedAt;
+  return planned;
 }
 
-export function reservations(s:State,slot:Slot,turn:Turn|null=null):Reservation[] {
+export function reservations(
+  s:State,
+  slot:Slot,
+  turn:Turn|null=null,
+  release:ReleaseFact|null=null,
+):Reservation[] {
   const {stage,programme,devices}=verifySlot(s,slot);
-  const end=intervalEnd(turn,slot.starts+programme.duration+stage.turnSeconds,stage);
+  const end=intervalEnd(turn,slot.starts+programme.duration+stage.turnSeconds,stage,release);
   const from=slot.admission;
   if (end<=from) return [];
   const out:Reservation[]=[
@@ -139,7 +148,11 @@ export function evaluateSchedule(s:State,slots:Slot[]) {
   const bookings:Reservation[]=[];
   for (const slot of slots) {
     try {
-      bookings.push(...reservations(s,slot,live.get(slot.id)??null));
+      const liveTurn=live.get(slot.id)??null;
+      // 已归档场次没有实况 Turn，但释放台账保留了真实清场时刻，
+      // 候选排程的冲突校验必须以真实释放区间为准。
+      const release=liveTurn?null:(s.releases.find(r=>r.slot===slot.id)??null);
+      bookings.push(...reservations(s,slot,liveTurn,release));
     } catch (error) {
       deficits.push({id:slot.id,detail:error instanceof Error?error.message:String(error)});
     }

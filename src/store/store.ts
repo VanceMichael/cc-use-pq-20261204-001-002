@@ -4,6 +4,7 @@ import {check,count,key,shape,string,time} from '../domain/input.js';
 import type {Change,Context,State} from '../domain/model.js';
 import {readRegistry} from '../domain/registry.js';
 import {fingerprint,ordered,parsed} from './json.js';
+import type {ArchiveDb} from '../archive/store.js';
 
 export interface Command {
   request:string;
@@ -42,9 +43,11 @@ export function command(value:unknown):Command {
 
 export class Store {
   private readonly db:DatabaseSync;
+  readonly archive:ArchiveDb|null;
 
-  constructor(file:string) {
+  constructor(file:string,archive:ArchiveDb|null=null) {
     this.db=new DatabaseSync(file);
+    this.archive=archive;
     this.db.exec(`
       PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
@@ -79,6 +82,22 @@ export class Store {
 
   close() {
     this.db.close();
+    this.archive?.close();
+  }
+
+  /** 兼容归档功能上线前保存的状态 JSON：补齐序号高水位与释放台账。 */
+  private normalize(s:State):State {
+    if (typeof s.noticeSeq!=='number') {
+      s.noticeSeq=s.notices.reduce((max,n)=>Math.max(max,n.sequence),0);
+    }
+    if (!Array.isArray(s.releases)) s.releases=[];
+    for (const h of s.handovers??[]) {
+      if (!h.snapshot) {
+        // 旧数据没有持久化快照时，以哈希凭据保留；回读视图会按当前状态复核。
+        (h as {snapshot?:unknown}).snapshot=null;
+      }
+    }
+    return s;
   }
 
   private transact<T>(action:()=>T):T {
@@ -110,6 +129,7 @@ export class Store {
       const state:State={
         ...parsed,revision:0,programmes:[{revision:0,title:'未发日程',slots:[],publishedAt:0,publishedBy:'system'}],
         proposals:[],troubles:[],turns:[],notices:[],receipts:[],handovers:[],
+        noticeSeq:0,releases:[],
       };
       this.db.prepare('INSERT INTO state VALUES (1,?,0,0,?)').run(ordered(state),signature);
     });
@@ -118,7 +138,7 @@ export class Store {
   state():State {
     const row=this.current();
     check(row,'state','服务器尚未载入名录',503);
-    const s=parsed<State>(row.body);
+    const s=this.normalize(parsed<State>(row.body));
     check(s.revision===row.revision,'state','运行状态与存档版本不符',500);
     return s;
   }
@@ -130,7 +150,7 @@ export class Store {
     return this.transact(()=>{
       const current=this.current();
       check(current,'state','服务器尚未载入名录',503);
-      const s=parsed<State>(current.body);
+      const s=this.normalize(parsed<State>(current.body));
       const actor=s.workers.find(v=>v.id===identity);
       check(actor,'actor','操作人员未登记',403);
       const old=this.db.prepare('SELECT input,response FROM commands WHERE actor=? AND request=?')
@@ -144,7 +164,8 @@ export class Store {
       const at=time(now);
       check(at>=current.clock,'clock','服务器时间早于已保存场务记录');
       const changes:Change[]=[];
-      const result=apply(s,{actor,at,changes},req);
+      const ctx:Context={actor,at,changes,archive:this.archive??undefined};
+      const result=apply(s,ctx,req);
       const revision=current.revision+1;
       s.revision=revision;
       const events=this.db.prepare(`INSERT INTO events

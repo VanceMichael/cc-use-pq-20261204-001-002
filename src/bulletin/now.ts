@@ -4,11 +4,12 @@ import {recent,type State} from '../domain/model.js';
 export function nowShowing(s:State,at:number) {
   const programme=recent(s);
   const current=new Map(s.turns.map(t=>[t.slot.id,t]));
+  const released=new Set(s.releases.map(r=>r.slot));
   const titles=new Map(s.editions.map(e=>[e.production+':'+e.version,e.label]));
   const stages=new Map(s.stages.map(v=>[v.id,v.name]));
   const next=programme.slots.flatMap(slot=>{
     const run=current.get(slot.id);
-    if (run?.status==='closed'||run?.status==='cancelled') return [];
+    if (run?.status==='closed'||run?.status==='cancelled'||released.has(slot.id)) return [];
     if (!run&&slot.starts+1200<at) return [];
     const state=run?.status??'scheduled';
     const latest=s.notices.filter(v=>v.slot===slot.id).at(-1);

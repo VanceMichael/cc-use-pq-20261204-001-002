@@ -51,7 +51,8 @@ export function plannedResources(state:State,revision:number,lower:number,upper:
   check(programme,'programme','找不到所选日程版本',404);
   const requests=programme.slots.map(v=>v.id);
   const isCurrent=state.programmes.at(-1)?.revision===revision;
-  const withoutActual={...state,turns:[]};
+  // 该视图刻意只看计划区间：连归档释放台账也一并排除，避免混入实际清场时刻。
+  const withoutActual={...state,turns:[],releases:[]};
   const report=evaluateSchedule(withoutActual,programme.slots);
   const visible=report.bookings.filter(r=>r.start<upper&&r.end>lower);
   const types=['stage','entry','device','crew'] as const;

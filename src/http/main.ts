@@ -6,6 +6,7 @@ import {application} from './api.js';
 import {parseAccess} from './transport.js';
 import {check} from '../domain/input.js';
 import {Store} from '../store/store.js';
+import {ArchiveDb,archivePathFor} from '../archive/store.js';
 
 export async function listen(env:NodeJS.ProcessEnv) {
   const host=env.HOST??'127.0.0.1';
@@ -13,11 +14,14 @@ export async function listen(env:NodeJS.ProcessEnv) {
   check(Number.isSafeInteger(port)&&port>=0&&port<=65535,'port','端口格式无效',500);
   const access=parseAccess(env.STAGE_KEYS_JSON);
   const file=env.STAGE_DB??resolve('var/stage.sqlite3');
+  const archiveFile=env.STAGE_ARCHIVE_DB??archivePathFor(file);
   const fallback=fileURLToPath(new URL('../../../examples/registry.json',import.meta.url));
   const source=env.STAGE_REGISTRY??fallback;
   const registry=JSON.parse(await readFile(source,'utf8'));
   if (file!==':memory:') await mkdir(dirname(file),{recursive:true});
-  const store=new Store(file);
+  if (archiveFile!==':memory:') await mkdir(dirname(archiveFile),{recursive:true});
+  const archive=new ArchiveDb(archiveFile);
+  const store=new Store(file,archive);
   try {
     store.initialize(registry);
     const server=application({store,access,now:()=>Math.floor(Date.now()/1000)});

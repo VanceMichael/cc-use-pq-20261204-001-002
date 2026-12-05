@@ -27,6 +27,10 @@ import {handoverBoard} from '../show/handover.js';
 import {editionImpact} from '../program/edition-impact.js';
 import {outstanding} from '../bulletin/outstanding.js';
 import {nowShowing} from '../bulletin/now.js';
+import {
+  archiveJobs,archiveRecords,archiveShowView,archiveHandoverView,buildArchivePlan,planView,
+} from '../archive/archive.js';
+import {randomUUID} from 'node:crypto';
 
 const max=Number.MAX_SAFE_INTEGER;
 
@@ -35,7 +39,8 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
   const method=req.method;
   if (method==='GET' && (path.pathname==='/'||path.pathname==='/health')) {
     config.store.state();
-    send(res,200,{status:'ready'});
+    config.store.archive?.ping();
+    send(res,200,{status:'ready',archive:config.store.archive?'loaded':'none'});
     return;
   }
   if (method==='GET'&&path.pathname==='/now') {
@@ -51,7 +56,8 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
   }
   if (method==='GET'&&path.pathname==='/notices') {
     const params=query(path,['after','limit']);
-    const value=feed(config.store.state(),decimal(params.after,0,0,max),decimal(params.limit,40,1,100));
+    const value=feed(config.store.state(),decimal(params.after,0,0,max),
+      decimal(params.limit,40,1,100),config.store.archive);
     send(res,200,value);
     return;
   }
@@ -70,6 +76,31 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
   if (method==='POST'&&path.pathname==='/ops/alternatives') {
     check(actor.role==='planner'||actor.role==='manager','role','此操作需要编排权限',403);
     send(res,200,alternatives(state,await jsonBody(req)));
+    return;
+  }
+  if (method==='POST'&&(path.pathname==='/ops/archive'||path.pathname==='/ops/archive/commit')) {
+    check(actor.role==='manager','role','归档办理需要值班负责人',403);
+    query(path,[]);
+    const body=await jsonBody(req) as Record<string,unknown>;
+    // 既支持标准命令信封 {request,expected,type,args}，也支持预览后的快捷确认体。
+    const shortcutArgs:Record<string,unknown>={};
+    if (body.token!==undefined) shortcutArgs.token=body.token;
+    if (body.slots!==undefined) shortcutArgs.slots=body.slots;
+    if (body.job!==undefined) shortcutArgs.job=body.job;
+    if (body.confirm!==undefined) shortcutArgs.confirm=body.confirm;
+    const envelope=body.type==='archive'
+      ? body
+      : {request:typeof body.request==='string'?body.request:'archive-'+randomUUID(),
+         expected:typeof body.expected==='number'?body.expected:state.revision,
+         type:'archive',target:null,args:shortcutArgs};
+    const result=config.store.execute(actor.id,envelope,config.now(),apply);
+    send(res,200,result);
+    return;
+  }
+  if (method==='POST'&&(path.pathname==='/ops/archive/plan'||path.pathname==='/ops/archive/preview')) {
+    check(actor.role==='manager','role','归档预览需要值班负责人',403);
+    const body=await jsonBody(req) as {slots?:unknown};
+    send(res,200,planView(buildArchivePlan(state,body.slots===undefined?{}:{slots:body.slots})));
     return;
   }
   check(method==='GET','method','此入口仅接受查询',405);
@@ -110,7 +141,50 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
     return;
   }
   if (path.pathname==='/ops/handover') {
-    send(res,200,handoverBoard(state,key(query(path,['slot']).slot,'场次')));
+    send(res,200,handoverBoard(state,key(query(path,['slot']).slot,'场次'),config.store.archive));
+    return;
+  }
+  if (path.pathname==='/ops/archive/plan'||path.pathname==='/ops/archive/preview') {
+    check(actor.role==='manager','role','归档预览需要值班负责人',403);
+    const p=query(path,['slots']);
+    const slots=typeof p.slots==='string'?p.slots.split(',').filter(Boolean):undefined;
+    send(res,200,planView(buildArchivePlan(state,slots?{slots}:{})));
+    return;
+  }
+  if (path.pathname==='/ops/archive') {
+    send(res,200,archiveRecords(state,config.store.archive,{}));
+    return;
+  }
+  if (path.pathname==='/ops/archive/records') {
+    const p=query(path,['kind','slot']);
+    send(res,200,archiveRecords(state,config.store.archive,{
+      kind:p.kind===undefined?undefined:key(p.kind,'记录类别'),
+      slot:p.slot===undefined?undefined:key(p.slot,'场次'),
+    }));
+    return;
+  }
+  if (path.pathname==='/ops/archive/show') {
+    const id=key(query(path,['id']).id,'场次');
+    check(config.store.archive,'archive','归档库尚未载入',503);
+    send(res,200,archiveShowView(state,config.store.archive,id));
+    return;
+  }
+  if (path.pathname==='/ops/archive/handover') {
+    const id=key(query(path,['id']).id,'交接编号');
+    send(res,200,archiveHandoverView(state,config.store.archive,id));
+    return;
+  }
+  if (path.pathname==='/ops/archive/jobs') {
+    check(config.store.archive,'archive','归档库尚未载入',503);
+    send(res,200,archiveJobs(config.store.archive));
+    return;
+  }
+  if (path.pathname==='/ops/archive/job') {
+    const id=key(query(path,['id']).id,'归档作业编号');
+    check(config.store.archive,'archive','归档库尚未载入',503);
+    const job=config.store.archive.getJob(id);
+    check(job,'archive','归档作业不存在',404);
+    send(res,200,{job,items:config.store.archive.listItems(id)});
     return;
   }
   if (path.pathname==='/ops/edition-impact') {
@@ -121,7 +195,8 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
   if (path.pathname==='/ops/outstanding') {
     const p=query(path,['consumers','slots']);
     const values=(v:unknown)=>typeof v==='string'?v.split(','):[];
-    send(res,200,outstanding(state,{consumers:values(p.consumers),slots:values(p.slots)}));
+    send(res,200,outstanding(state,{consumers:values(p.consumers),slots:values(p.slots)},
+      config.store.archive));
     return;
   }
   if (path.pathname==='/ops/pack') {
@@ -129,13 +204,13 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
     return;
   }
   if (path.pathname==='/ops/audience') {
-    send(res,200,audienceReport(state,key(query(path,['id']).id,'场次')));
+    send(res,200,audienceReport(state,key(query(path,['id']).id,'场次'),config.store.archive));
     return;
   }
   if (path.pathname==='/ops/bulletin-audit') {
     const p=query(path,['revision']);
     const revision=decimal(p.revision,state.programmes.at(-1)!.revision,0,max);
-    send(res,200,bulletinAudit(state,revision));
+    send(res,200,bulletinAudit(state,revision,config.store.archive));
     return;
   }
   if (path.pathname==='/ops/programme-change') {
@@ -144,7 +219,7 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
     return;
   }
   if (path.pathname==='/ops/incident') {
-    send(res,200,incidentReport(state,key(query(path,['id']).id,'故障'),config.now()));
+    send(res,200,incidentReport(state,key(query(path,['id']).id,'故障'),config.now(),config.store.archive));
     return;
   }
   if (path.pathname==='/ops/equipment-question') {
@@ -155,7 +230,7 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
   if (path.pathname==='/ops/reconcile') {
     const p=query(path,['slot','through']);
     const now=config.now();
-    send(res,200,reconcile(state,key(p.slot,'场次'),decimal(p.through,now,0,now)));
+    send(res,200,reconcile(state,key(p.slot,'场次'),decimal(p.through,now,0,now),config.store.archive));
     return;
   }
   if (['/ops/workload','/ops/stage-use','/ops/equipment','/ops/incidents','/ops/reservations'].includes(path.pathname)) {
@@ -166,10 +241,10 @@ async function dispatch(config:Inputs,req:IncomingMessage,res:ServerResponse) {
     const now=config.now();
     const start=decimal(p.start,Math.max(0,now-3600),0,max);
     const end=decimal(p.end,now,0,max);
-    const view=endpoint==='/ops/workload'?workload(state,key(p.worker,'场务'),start,end,now):
-      endpoint==='/ops/stage-use'?reconcileStage(state,key(p.stage,'舞台'),start,end,now):
+    const view=endpoint==='/ops/workload'?workload(state,key(p.worker,'场务'),start,end,now,config.store.archive):
+      endpoint==='/ops/stage-use'?reconcileStage(state,key(p.stage,'舞台'),start,end,now,config.store.archive):
       endpoint==='/ops/equipment'?equipmentBoard(state,start,end):
-      endpoint==='/ops/incidents'?compareIncidents(state,key(p.device,'设备'),start,end,now):
+      endpoint==='/ops/incidents'?compareIncidents(state,key(p.device,'设备'),start,end,now,config.store.archive):
       plannedResources(state,decimal(p.revision,state.programmes.at(-1)!.revision,0,max),start,end);
     send(res,200,view);
     return;

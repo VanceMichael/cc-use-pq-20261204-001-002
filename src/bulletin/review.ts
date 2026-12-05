@@ -1,6 +1,7 @@
 
-import {check,find,sorted} from '../domain/input.js';
+import {check,sorted} from '../domain/input.js';
 import {recent,type Notice,type State,type Turn} from '../domain/model.js';
+import type {ArchiveDb} from '../archive/store.js';
 
 function entry(t:Turn) {
   const inside=t.ticketedIn-t.ticketedOut;
@@ -11,25 +12,35 @@ function entry(t:Turn) {
   };
 }
 
-export function audienceReport(s:State,id:string) {
-  const row=find(s.turns,id,'场次');
-  const history=s.notices.filter(n=>n.slot===id&&n.kind!=='schedule-change');
+export function audienceReport(s:State,id:string,archive?:ArchiveDb|null) {
+  let row=s.turns.find(v=>v.id===id);
+  let storage:'live'|'archive'='live';
+  if (!row) {
+    row=archive?.getShow(id);
+    storage='archive';
+  }
+  check(row,'slot','场次不存在：'+id,404);
+  const t=row;
+  const archivedNotices=archive?.noticesForSlot(id)??[];
+  const history=[...s.notices.filter(n=>n.slot===id&&n.kind!=='schedule-change'),
+    ...archivedNotices.filter(n=>n.kind!=='schedule-change')]
+    .sort((a,b)=>a.sequence-b.sequence);
   const receipts=s.receipts.map(r=>({
     consumer:r.consumer,
     latestNotice:history.filter(n=>n.sequence<=r.sequence).at(-1)?.sequence??null,
     awaiting:history.filter(n=>n.sequence>r.sequence).map(n=>n.sequence),
   }));
-  const cancelled=row.messages.some(m=>m.kind==='abort');
-  const counts=entry(row);
+  const cancelled=t.messages.some(m=>m.kind==='abort');
+  const counts=entry(t);
   return {
-    slot:id,programme:row.programme,status:row.status,
+    slot:id,storage,programme:t.programme,status:t.status,
     public:history.map(v=>({sequence:v.sequence,kind:v.kind,at:v.at})),
     lastNotice:history.at(-1)?.sequence??null,receipts,
     counts,cancelled,
     notes:{
-      admissionClosed:row.admissionClosed,
-      hadVisitors:row.ticketedIn>0,
-      routeChanged:row.interruptions.length>0,
+      admissionClosed:t.admissionClosed,
+      hadVisitors:t.ticketedIn>0,
+      routeChanged:t.interruptions.length>0,
     },
   };
 }
@@ -57,11 +68,13 @@ function trail(notices:Notice[],t:Turn):BroadcastCheck {
   return {slot:t.id,programme:t.programme,missing,counts,final};
 }
 
-export function bulletinAudit(s:State,revision:number) {
+export function bulletinAudit(s:State,revision:number,archive?:ArchiveDb|null) {
   const programme=s.programmes.find(p=>p.revision===revision);
   check(programme,'programme','发布版本不存在',404);
   const fromPrevious=s.programmes.find(p=>p.revision===revision-1);
-  const history=s.notices.filter(n=>n.programme===revision);
+  const archivedHistory=(archive?.allNotices()??[]).filter(n=>n.programme===revision);
+  const history=[...s.notices.filter(n=>n.programme===revision),...archivedHistory]
+    .sort((a,b)=>a.sequence-b.sequence);
   const subjects=sorted(history.filter(n=>n.kind==='schedule-change').map(n=>n.slot));
   const old=new Set((fromPrevious?.slots??[]).map(v=>v.id));
   const current=new Set(programme.slots.map(v=>v.id));
@@ -71,7 +84,9 @@ export function bulletinAudit(s:State,revision:number) {
     active:current.has(slot),
     notices:history.filter(n=>n.kind==='schedule-change'&&n.slot===slot).map(n=>n.sequence),
   }));
-  const details=s.turns.filter(t=>t.programme===revision).map(t=>trail(history,t));
+  const archivedTurns=(archive?.allShows()??[]).filter(t=>t.programme===revision);
+  const turns=[...s.turns.filter(t=>t.programme===revision),...archivedTurns];
+  const details=turns.map(t=>trail(history,t));
   return {
     revision,
     current:recent(s).revision===revision,

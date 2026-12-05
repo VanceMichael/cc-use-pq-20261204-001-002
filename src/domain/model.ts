@@ -2,6 +2,7 @@
 import type {PackLog} from '../show/pack.js';
 
 import type {Handover} from '../show/handover.js';
+import type {ArchiveDb} from '../archive/store.js';
 
 export type StageKind = 'platform'|'floor'|'street';
 export type CueKind = 'lighting'|'sound'|'projection'|'movement'|'narration';
@@ -146,6 +147,26 @@ export interface Receipt {
   at:number;
 }
 
+/**
+ * 归档后仍须在线的舞台释放凭据。它是现场安全校验使用的权威事实：
+ * 归档库里的旧交接快照只能用于回读与条件复核，不能替代这里的释放时刻。
+ */
+export interface ReleaseFact {
+  slot:string;
+  programme:number;
+  stage:string;
+  /** 正式清场确认时刻（Turn.changedAt，即 clear 回执时间）。 */
+  clearedAt:number;
+  actualEnd:number|null;
+  turnSeconds:number;
+  /** 归档时冻结的场次排程，供版本锁定与资源区间复核。 */
+  slotSnapshot:Slot;
+  equipment:{cue:string;device:string}[];
+  crew:string[];
+  archivedAt:number;
+  jobId:string;
+}
+
 export interface State {
   revision:number;
   workers:Worker[];
@@ -159,6 +180,10 @@ export interface State {
   notices:Notice[];
   receipts:Receipt[];
   handovers:Handover[];
+  /** 已发出公告的全局序号高水位；归档不重编号，新公告继续递增。 */
+  noticeSeq:number;
+  /** 已归档场次保留在线的精简释放台账。 */
+  releases:ReleaseFact[];
 }
 
 export type Change = {type:string;subject:string;data:unknown};
@@ -167,6 +192,7 @@ export interface Context {
   actor:Worker;
   at:number;
   changes:Change[];
+  archive?:ArchiveDb;
 }
 
 export function note(ctx:Context,type:string,subject:string,data:unknown) {

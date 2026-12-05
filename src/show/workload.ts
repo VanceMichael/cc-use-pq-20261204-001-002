@@ -2,6 +2,7 @@
 import {check,find} from '../domain/input.js';
 import {recent,type State,type Turn} from '../domain/model.js';
 import {reservations} from '../program/capacity.js';
+import type {ArchiveDb} from '../archive/store.js';
 
 interface Period {
   slot:string;
@@ -42,7 +43,7 @@ function period(t:Turn|undefined,slot:string,stage:string,plannedStart:number,pl
   };
 }
 
-export function workload(state:State,worker:string,start:number,end:number,at:number) {
+export function workload(state:State,worker:string,start:number,end:number,at:number,archive?:ArchiveDb|null) {
   check(start<end&&end-start<=86400*31,'period','需提交不超过一月的非空工时区间',400);
   const staff=find(state.workers,worker,'场务');
   const programme=recent(state);
@@ -52,7 +53,7 @@ export function workload(state:State,worker:string,start:number,end:number,at:nu
   let notRecorded=0;
   for (const slot of programme.slots) {
     if (!slot.crew.includes(worker)) continue;
-    const prior=state.turns.find(t=>t.id===slot.id);
+    const prior:Turn|undefined=state.turns.find(t=>t.id===slot.id)??archive?.getShow(slot.id);
     const booking=reservations(state,slot).find(r=>r.kind==='crew'&&r.resource===worker);
     if (!booking) continue;
     const scheduled=intersection(booking.start,booking.end,start,end);

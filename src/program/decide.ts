@@ -15,6 +15,11 @@ function lockedChanges(state:State,slots:Slot[]) {
     const replacement=planned.get(turn.slot.id);
     if (!replacement||!sameSlot(turn.slot,replacement)) reasons.push(turn.slot.id);
   }
+  // 已归档场次的冻结排程仍由在线释放台账锁定，不能借改期改写旧场次。
+  for (const release of state.releases) {
+    const replacement=planned.get(release.slot);
+    if (!replacement||!sameSlot(release.slotSnapshot,replacement)) reasons.push(release.slot);
+  }
   return reasons;
 }
 

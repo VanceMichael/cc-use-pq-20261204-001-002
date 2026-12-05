@@ -8,6 +8,7 @@ import type {AddressInfo} from 'node:net';
 import {application} from '../src/http/api.js';
 import {Access} from '../src/http/transport.js';
 import {Store} from '../src/store/store.js';
+import {ArchiveDb,archivePathFor} from '../src/archive/store.js';
 import {apply} from '../src/domain/apply.js';
 import {Rejection} from '../src/domain/input.js';
 
@@ -22,7 +23,8 @@ export function slot(id='first',starts=120,stage='hall',crew=['aud','tech'],vers
 }
 
 export function setUp(file=':memory:') {
-  const store=new Store(file);
+  const archive=new ArchiveDb(archivePathFor(file));
+  const store=new Store(file,archive);
   store.initialize(registry());
   let next=0;
   const run=(actor:string,at:number,type:string,args:unknown={},target?:string)=>
@@ -46,11 +48,12 @@ export function setUp(file=':memory:') {
     run('chief',at,'attest',{phase:'content',pack:'pack-1',edition:1,description:'清点并核对节目素材'},id);
     run('tech',at,'attest',{phase:'technician',pack:'pack-1',edition:1,description:'执行空台验证'},id);
   };
-  return {store,run,fails,plan,open,ready};
+  return {store,archive,run,fails,plan,open,ready};
 }
 
 export async function apiFixture(file=':memory:',reopen=false) {
-  const store=new Store(file);
+  const archive=new ArchiveDb(archivePathFor(file));
+  const store=new Store(file,archive);
   store.initialize(registry());
   const options=registry() as {workers:{id:string}[]};
   const keys=Object.fromEntries(options.workers.map(v=>[v.id,randomBytes(24).toString('hex')]));
@@ -80,5 +83,5 @@ export async function apiFixture(file=':memory:',reopen=false) {
     await new Promise<void>((accept,reject)=>server.close(e=>e?reject(e):accept()));
     store.close();
   };
-  return {store,command,get,post,close,setTime:(x:number)=>{at=x;},base};
+  return {store,archive,command,get,post,close,setTime:(x:number)=>{at=x;},base};
 }
